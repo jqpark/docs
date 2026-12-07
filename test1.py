@@ -109,10 +109,10 @@ def search_calc(sym_bol):
       p_list.append(float(kline[6][i]))
 #-------------------------------------------------------------------------------
     a = Decimal(int(c_list[0] / float(tick_size))) * Decimal(tick_size)
-    print(a)
+#    print(a)
     max_lever, min_lever, cal_lever = 5, 10, 99
     upp_lever, low_lever = 99, 99
-    sta = 300
+    sta = 0
     max_diff = c_list[sta] * 0.5 / max_lever
     min_diff = c_list[sta] * 0.5 / min_lever
     cal_max, cal_min = max(h_list[sta:]), min(l_list[sta:])
@@ -120,62 +120,80 @@ def search_calc(sym_bol):
     nnum = l_list[sta:].index(cal_min) + sta
     upp_vol, low_vol = [], []
     upp_num, low_num, min_dif, min_num = 0, 0, 100, 0
-    for fr in range(sta, len(t_list)):
-        fr_max, fr_min = max(h_list[sta:fr+1]), min(l_list[sta:fr+1])
-        fr_diff = fr_max - fr_min
-        if(h_list[fr] != l_list[fr]):
-            mid_vol = c_list[fr] - o_list[fr]
-            pol_cal = (mid_vol / (h_list[fr] - l_list[fr])) * p_list[fr]
-        else: pol_cal = 0
-        upp_vol.append(max(pol_cal, 0))
-        low_vol.append(min(pol_cal, 0))
-        upp_sum, low_sum = sum(upp_vol), sum(low_vol)
-        if((abs(upp_sum) + abs(low_sum) == 0)): vol_dif = 100
-        else: vol_dif = (upp_sum + low_sum) / (abs(upp_sum) + abs(low_sum)) * 100
+#    for fr in range(sta, len(t_list)):
+#        fr_max, fr_min = max(h_list[sta:fr+1]), min(l_list[sta:fr+1])
+#        fr_diff = fr_max - fr_min
+#        if(h_list[fr] != l_list[fr]):
+#            mid_vol = c_list[fr] - o_list[fr]
+#            pol_cal = (mid_vol / (h_list[fr] - l_list[fr])) * p_list[fr]
+#        else: pol_cal = 0
+#        upp_vol.append(max(pol_cal, 0))
+#        low_vol.append(min(pol_cal, 0))
+#        upp_sum, low_sum = sum(upp_vol), sum(low_vol)
+#        if((abs(upp_sum) + abs(low_sum) == 0)): vol_dif = 100
+#        else: vol_dif = (upp_sum + low_sum) / (abs(upp_sum) + abs(low_sum)) * 100
 
-        if(fr_diff >= max_diff) and (abs(vol_dif) < 10):
-            if(abs(min_dif) > abs(vol_dif)):
-                min_dif = vol_dif
-                min_num = fr
-            order_position = 5
-    if(sta >= min_num+1): continue
-    dif_max, dif_min = max(c_list[sta:min_num+1]), min(c_list[sta:min_num+1])
-    if(dif_max == dif_min):
-        pri_dif = 100
-        pri_lever = 99
-    else: 
-        pri_dif = (c_list[sta] - c_list[min_num]) / (dif_max - dif_min) * 100
-        pri_lever = c_list[sta] * 0.5 / (dif_max - dif_min)
-    
-    print(sym_bol, itv, min_num,round(vol_dif,2), round(min_dif,2), round(pri_dif,2))
-    print(c_list[min_num], c_list[sta], c_list[0], round(pri_lever,2))
-    if(order_position != 5): continue
-
-#    for bk in range(fr+1, len(t_list)):
-#        bk_max, bk_min = max(h_list[fr+1:bk+1]), min(l_list[fr+1:bk+1])
-#        bk_diff = bk_max - bk_min
-#        if(bk_diff >= max_diff) and (h_list[bk] >= c_list[sta] >= l_list[bk]): break
-
-#    print(sym_bol, itv, bk)
-#    if(bk >= len(t_list)-1):
-#        if(bk_diff < max_diff): continue
-#        else:
+#        if(fr_diff >= max_diff) and (abs(vol_dif) < 10):
+#            if(abs(min_dif) > abs(vol_dif)):
+#                min_dif = vol_dif
+#                min_num = fr
 #            order_position = 5
-#            print(sym_bol, itv, order_position)
-#            break
-    vol_sum = 0
-    for vol in range(sta, fr+1):
-         if(h_list[vol] != l_list[vol]):
-             mid_vol = c_list[vol] - o_list[vol]
-             mid_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-             vol_sum = vol_sum + mid_cal
+#    if(sta >= min_num+1): continue
+#    dif_max, dif_min = max(c_list[sta:min_num+1]), min(c_list[sta:min_num+1])
+#    if(dif_max == dif_min):
+#        pri_dif = 100
+#        pri_lever = 99
+#    else: 
+#        pri_dif = (c_list[sta] - c_list[min_num]) / (dif_max - dif_min) * 100
+#        pri_lever = c_list[sta] * 0.5 / (dif_max - dif_min)
+    
+#    print(sym_bol, itv, min_num,round(vol_dif,2), round(min_dif,2), round(pri_dif,2))
+#    print(c_list[min_num], c_list[sta], c_list[0], round(pri_lever,2))
+#    if(order_position != 5): continue
 
-    if(vol_sum > 0): order_position = 1
-    if(vol_sum < 0): order_position = 2
+    std_max, std_min = max(h_list[sta:]), min(l_list[sta:])
+    std_xnum = h_list[sta:].index(std_max) + sta
+    std_nnum = l_list[sta:].index(std_min) + sta
+    lim_num = min(std_xnum, std_nnum) + 1
+    while True:
+        std_max, std_min = max(h_list[sta:lim_num]), min(l_list[sta:lim_num])
+        std_xnum = h_list[sta:lim_num].index(std_max) + sta
+        std_nnum = l_list[sta:lim_num].index(std_min) + sta
+        std_diff = std_max - std_min
+        if(std_xnum == std_nnum): break
+        if(std_diff <= max_diff): break
+#        print(std_xnum, std_nnum)
+        lim_num = min(std_xnum, std_nnum) + 1
+    frn_num, bak_num = min(std_xnum, std_nnum), max(std_xnum, std_nnum)
+    frn_sum = sum(v_list[sta:frn_num])
+    bak_sum = sum(v_list[frn_num:bak_num])
+    if(bak_sum == 0): frn_sper = 0
+    else: frn_sper = frn_sum / bak_sum * 100
+#    print(frn_num, bak_num, frn_sum, bak_sum)
 
-    cal_lever = max_lever
-    limit_diff = max_diff
-#    print(sym_bol, int(vol_sum), order_position)
+    frn_vol, bak_vol = 0, 0
+    for frn in range(sta, frn_num):
+         if(h_list[frn] != l_list[frn]):
+             mid_vol = c_list[frn] - o_list[frn]
+             mid_cal = (mid_vol / (h_list[frn] - l_list[frn])) * v_list[frn]
+             frn_vol = frn_vol + mid_cal
+    for bak in range(frn_num, bak_num):
+         if(h_list[bak] != l_list[bak]):
+             mid_vol = c_list[bak] - o_list[bak]
+             mid_cal = (mid_vol / (h_list[bak] - l_list[bak])) * v_list[bak]
+             bak_vol = bak_vol + mid_cal
+    if(bak_vol == 0): frn_vper = 0
+    else: frn_vper = abs(frn_vol) / abs(bak_vol) * 100
+    min_price, max_price = min(l_list[bak_num], l_list[frn_num]), max(h_list[bak_num], h_list[frn_num])
+    if(c_list[bak_num] == c_list[frn_num]): now_per = 50
+    else: now_per = (c_list[sta] - min_price) / (max_price - min_price) * 100
+    if(std_diff == 0): std_lever = 99
+    else: std_lever = c_list[sta] * 0.5 / std_diff
+    print(sym_bol, itv, 'frn_sum_vol:', round(frn_sper,2), round(frn_vper,2),frn_num, bak_num, round(now_per,2))
+    print(c_list[bak_num], c_list[frn_num], c_list[sta], c_list[0], round(std_lever,2))
+    print(int(bak_vol), int(frn_vol))
+#    if(std_diff < min_diff): continue
+
     break
 #-------------------------------------------------------------------------------
   order_return = [order_position]
