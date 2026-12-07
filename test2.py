@@ -1,5 +1,4 @@
-#v5_test15-7-11_MAINJQ_2601118-1000_121.4_121.8
-#v5_test15-7-10_MAINJQ_2601117-1430_128.4
+#v5_test15-8-0_SMA020_2601207-1700_100.0
 #v5 api
 from pybit.unified_trading import HTTP
 import pandas as pd
@@ -17,11 +16,11 @@ import os
 
 invest_usdt = 2
 retry_num = 3
-check_order_list, tradfi_list = [], []
+check_order_list, tradfi_list, pass_list = [], [], []
 ##############################################################################
 ##############################################################################
 kst = pytz.timezone("Asia/Seoul")
-time_str = "2026-11-17,14:30"
+time_str = "2026-12-07,17:00"
 dt = datetime.strptime(time_str, "%Y-%m-%d,%H:%M")
 dt = kst.localize(dt)
 origin_time = int(dt.timestamp() * 1000)
@@ -30,8 +29,8 @@ reset_time = int((int(time.time()) - (7 * 24 * 60 * 60)) * 1000)
 limit_time = int((int(time.time()) - (6 * 24 * 60 * 60)) * 1000)
 final_time = int((int(time.time()) - (5 * 24 * 60 * 60)) * 1000)
 #start_time = int(int(time.time()) * 1000)
-if(origin_time >= reset_time): start_time = origin_time
-else: start_time = reset_time
+if(origin_time >= limit_time): start_time = origin_time
+else: start_time = limit_time
 ##############################################################################
 ##############################################################################
 chat_id = os.getenv("chat_id")
@@ -166,6 +165,46 @@ def set_trading_stop_profit(add_order):
             positionIdx=add_order[2],
 ))
 ################################################################################
+###############################################################################
+def get_last_loss_symbols(session, start_time):
+    latest_by_symbol = {}
+    seven_days_ms = 7 * 24 * 60 * 60 * 1000
+    cursor = None
+    while True:
+        params = {
+            "category": "linear",
+            "startTime": start_time,
+            "limit": 100,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        response = session.get_closed_pnl(**params)
+        if response.get("retCode") != 0:
+            raise RuntimeError(
+                f'조회 실패: {response.get("retCode")} '
+                f'{response.get("retMsg")}'
+            )
+        result = response["result"]
+        for record in result["list"]:
+            symbol = record["symbol"]
+            updated_time = int(record["updatedTime"])
+            previous = latest_by_symbol.get(symbol)
+            if (
+                previous is None
+                or updated_time > int(previous["updatedTime"])
+            ):
+                latest_by_symbol[symbol] = record
+        cursor = result.get("nextPageCursor")
+        if not cursor:
+            break
+            
+    fail_list = [
+        symbol
+        for symbol, record in latest_by_symbol.items()
+        if Decimal(record["closedPnl"]) < 0
+    ]
+    return sorted(fail_list), latest_by_symbol
+###############################################################################
 ################################################################################
 def search_calc(sym_bol, accum_num, tick_size):
   order_position, check_position = 9, 9
@@ -187,130 +226,58 @@ def search_calc(sym_bol, accum_num, tick_size):
       p_list.append(float(kline[6][i]))
 #-------------------------------------------------------------------------------
     max_lever, min_lever, cal_lever = 5, 10, 99
-    upp_lever, low_lever, mid_lever = 99, 99, 99
+    upp_lever, low_lever = 99, 99
     sta = 0
+    bk = len(t_list)-1
     max_diff = c_list[sta] * 0.5 / max_lever
     min_diff = c_list[sta] * 0.5 / min_lever
     cal_max, cal_min = max(h_list[sta:]), min(l_list[sta:])
+    cal_diff = cal_max - cal_min
     xnum = h_list[sta:].index(cal_max) + sta
     nnum = l_list[sta:].index(cal_min) + sta
-    cal_diff = cal_max - cal_min
-    if(cal_diff <= (max_diff * 1)): continue
-    cal_lever = c_list[sta] * 0.5 / cal_diff
-    cal_per = cal_diff / max_diff * 100
-    limit_diff = cal_diff
-
-#     max_price, min_price = c_list[0] + (max_diff * 1), c_list[0] - (max_diff * 1)
-#     for std in range(len(t_list)-1,sta-1,-1):
-#         std_max, std_min = max(h_list[sta:std+1]), min(l_list[sta:std+1])
-#         std_diff = std_max - std_min
-#         std_x_diff, std_n_diff = abs(c_list[sta] - std_max), abs(c_list[sta] - std_min)
-#         std_min_diff, std_max_diff = min(std_n_diff, std_x_diff), max(std_n_diff, std_x_diff)
-#         xnum = h_list[sta:std+1].index(std_max) + sta
-#         nnum = l_list[sta:std+1].index(std_min) + sta
-#         if(std_diff >= abs(max_price - min_price)): break
       
-    vol_list = [0] * len(t_list)
-    for vol in range(len(t_list)):
-        if(h_list[vol] != l_list[vol]):
-            mid_vol = c_list[vol] - o_list[vol]
-            vol_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-        else: vol_cal = 0
-        vol_list[vol] = vol_cal
-      
-    gap_num = int(cal_diff / float(tick_size))
-    if(gap_num > 100): gap_num = 100
-    step_range = cal_diff / gap_num
-    num, now_point = 0, 0
-    step_num = []
+    lim_num = min(xnum, nnum) + 1
     while True:
-        step_gap = cal_min + step_range * num
-        step_num.append(step_gap)
-        num = num + 1
-        if(step_num[-1] >= cal_max): break
-    range_num = [0] * (len(step_num) - 1)
-    range_vol = range_num.copy()
-    for cal in range(len(t_list)):
-        for num in range(len(range_num)):
-            if (l_list[cal] <= step_num[num + 1] and h_list[cal] >= step_num[num]):
-                range_num[num] += 1
+        std_max, std_min = max(h_list[sta:lim_num]), min(l_list[sta:lim_num])
+        std_xnum = h_list[sta:lim_num].index(std_max) + sta
+        std_nnum = l_list[sta:lim_num].index(std_min) + sta
+        std_diff = std_max - std_min
+        if(std_xnum == std_nnum): break
+        if(std_diff <= max_diff): break
+        lim_num = min(std_xnum, std_nnum) + 1
+#-------------------------------------------------------------------------------
+    if(std_xnum == std_nnum) or (std_diff < min_diff): order_position = 5
+#-------------------------------------------------------------------------------
+    frn_num, bak_num = min(std_xnum, std_nnum), max(std_xnum, std_nnum)
+    frn_sum = sum(v_list[sta:frn_num])
+    bak_sum = sum(v_list[frn_num:bak_num])
+    if(bak_sum == 0): frn_sper = 0
+    else: frn_sper = frn_sum / bak_sum * 100
 
-            if(h_list[cal] > l_list[cal]):
-                over_lap = max(0, min(h_list[cal], step_num[num + 1]) - max(l_list[cal], step_num[num]))
-                cal_vol = over_lap / (h_list[cal] - l_list[cal]) * v_list[cal]
-                range_vol[num] = range_vol[num] + cal_vol
-            else:
-                if(step_num[num] <= h_list[cal] < step_num[num + 1]): cal_vol = v_list[cal]
-                else: cal_vol = 0
-                range_vol[num] = range_vol[num] + cal_vol
-            if(step_num[num] <= c_list[sta] < step_num[num + 1]): now_point = num
-
-    max_vol = max(range_vol)
-    mx_v_num = range_vol.index(max_vol)
-    ex_max_point = (step_num[mx_v_num] + step_num[mx_v_num + 1]) * 0.5
-    max_point = float(Decimal(int(ex_max_point / float(tick_size))) * Decimal(tick_size))
-
-    pot_list, mot_list = [], []
-    for point in range(len(t_list) - 1, sta - 1, -1):
-        if(h_list[point] >= max_point >= l_list[point]): break
-    for vol in range(point -1):
-        if(h_list[vol] != l_list[vol]):
-            mid_vol = c_list[vol] - o_list[vol]
-            pol_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-        else: pol_cal = 0
-        value = int(pol_cal)
-        pot_list.append(max(value, 0))
-        mot_list.append(min(value, 0))
+    frn_vol, bak_vol = 0, 0
+    for frn in range(sta, frn_num):
+         if(h_list[frn] != l_list[frn]):
+             mid_vol = c_list[frn] - o_list[frn]
+             mid_cal = (mid_vol / (h_list[frn] - l_list[frn])) * v_list[frn]
+             frn_vol = frn_vol + mid_cal
+    for bak in range(frn_num, bak_num):
+         if(h_list[bak] != l_list[bak]):
+             mid_vol = c_list[bak] - o_list[bak]
+             mid_cal = (mid_vol / (h_list[bak] - l_list[bak])) * v_list[bak]
+             bak_vol = bak_vol + mid_cal
+    if(bak_vol == 0): frn_vper = 0
+    else: frn_vper = abs(frn_vol) / abs(bak_vol) * 100
         
-    tot_sum = abs(sum(pot_list)) + abs(sum(mot_list))
-    if(sum(mot_list) == 0): upt_per = 200
-    else: upt_per = abs(sum(pot_list)) / abs(sum(mot_list)) * 100
-    if(sum(pot_list) == 0): lot_per = 200
-    else: lot_per = abs(sum(mot_list)) / abs(sum(pot_list)) * 100
+    if(std_diff == 0): std_lever = 99
+    else: std_lever = c_list[sta] * 0.5 / std_diff
 
-    if(point == 0): pot_maxp, pot_minp = cal_max, cal_min
-    else: pot_maxp, pot_minp = max(h_list[:point]), min(l_list[:point])
-    maxp_diff, minp_diff = abs(c_list[sta] - pot_maxp), abs(c_list[sta] - pot_minp)
-    if(maxp_diff == 0): maxp_lever = 99
-    else: maxp_lever = c_list[sta] * 0.5 / maxp_diff
-    if(minp_diff == 0): minp_lever = 99
-    else: minp_lever = c_list[sta] * 0.5 / minp_diff
-
-      
-    gap_diff = max(maxp_diff, minp_diff)
-    gap_lever = min(maxp_lever, minp_lever)
-      
-#    gap_diff = abs(c_list[sta] - max_point)
-#    if(gap_diff == 0): gap_lever = 99
-#    else: gap_lever = c_list[sta] * 0.5 / gap_diff
-        
-    num_diff = abs(c_list[sta] - c_list[-1])
-    if(num_diff == 0): num_lever = 99
-    else: num_lever = c_list[sta] * 0.5 / num_diff
-
-#    std_diff, std_lever = max(gap_diff, num_diff) * 1.2, min(gap_lever, num_lever) * 0.8
-#    std_diff, std_lever = gap_diff * 1.1, gap_lever * 0.9
-#    std_diff, std_lever = gap_diff, gap_lever
-      
-#    order_position = 7
-    if(upt_per > lot_per): order_position = 3
-    if(upt_per < lot_per): order_position = 4
-    if(gap_lever > max_lever):
-        if(order_position == 3): order_position = 1
-        if(order_position == 4): order_position = 2
-    
-    print(sym_bol, itv, order_position, max_point)
-    print(round(gap_lever, 2), round(upt_per, 2), round(lot_per, 2))
-      
-#    if(std_diff < min_diff): std_diff = min_diff
-#    if(std_diff > max_diff): std_diff = max_diff
-#    if(std_lever > min_lever): std_lever = min_lever
-#    if(std_lever < max_lever): std_lever = max_lever
-    std_diff = max_diff
-    std_lever = max_lever
-    limit_diff = std_diff
-    cal_lever = std_lever
-      
+    if(order_position != 5):
+        if(bak_vol > 0): order_position = 1
+        if(bak_vol < 0): order_position = 2
+    print(sym_bol, itv, 'frn_sum_vol:', round(frn_sper,2), round(frn_vper,2),frn_num, bak_num)
+    print(int(bak_vol), int(frn_vol), round(std_lever,2))
+    cal_lever = max_lever
+    limit_diff = max_diff
     c_std_per = (c_list[sta] - cal_min) / cal_diff * 100
 #-------------------------------------------------------------------------------
     break
@@ -325,7 +292,6 @@ def search_calc(sym_bol, accum_num, tick_size):
 #-------------------------------------------------------------------------------
   order_return = [order_position, limit_diff, s_value_list, v_value_list]
   return(order_return)
-###############################################################################
 ################################################################################
 ################################################################################
 def order_calc(sym_bol, apply_time, created_time, order_side, order_price, tick_size):
@@ -348,166 +314,81 @@ def order_calc(sym_bol, apply_time, created_time, order_side, order_price, tick_
       v_list.append(float(kline[5][i]))
       p_list.append(float(kline[6][i]))
 #-------------------------------------------------------------------------------
-    limit_diff = c_list[0] * 0.5 / 5
-    vop_list, vom_list = [], []
+    max_lever, min_lever, cal_lever = 5, 10, 99
+    sta = 0
+    max_diff = c_list[sta] * 0.5 / max_lever
+    min_diff = c_list[sta] * 0.5 / min_lever
+    cal_max, cal_min = max(h_list[sta:]), min(l_list[sta:])
+    xnum = h_list[sta:].index(cal_max) + sta
+    nnum = l_list[sta:].index(cal_min) + sta
+    cal_diff = cal_max - cal_min
+    cal_lever = max_lever
+    limit_diff = max_diff
     max_per, ord = 0, 0
-    if(t_list[-1] < apply_time):
+    if(t_list[-1] <= apply_time):
         for ord in range(len(t_list)):
             if(t_list[ord] < apply_time): break
-                
+        ord_sum = 0
         for vol in range(ord + 1):
             if(h_list[vol] != l_list[vol]):
                 mid_vol = c_list[vol] - o_list[vol]
                 vol_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-            else: vol_cal = 0
-            vop_list.append(max(vol_cal, 0))
-            vom_list.append(min(vol_cal, 0))
+                ord_sum = ord_sum + vol_cal           
+        if(ord_sum > 0): order_position = 1
+        if(ord_sum < 0): order_position = 2
+        print(sym_bol, 'order_position:', order_position, int(ord_sum))
             
-#    if(t_list[-1] < created_time):
-#        for ord in range(len(t_list)):
-#            if(t_list[ord] < created_time): break
-                
-        if(ord > 1):
-            ord_max, ord_min = max(c_list[:ord-1]), min(c_list[:ord-1])
-            if(order_side == 1) and (ord_max != order_price): max_per = (c_list[0] - order_price) / abs(ord_max - order_price) * 100
-            if(order_side == 2) and (ord_min != order_price): max_per = (order_price - c_list[0]) / abs(ord_min - order_price) * 100     
-                
-    if(sum(vom_list) == 0): vop_per = 200
-    else: vop_per = abs(sum(vop_list)) / abs(sum(vom_list)) * 100
-    if(sum(vop_list) == 0): vom_per = 200
-    else: vom_per = abs(sum(vom_list)) / abs(sum(vop_list)) * 100
-    if(vop_per > vom_per): check_position = 1
-    if(vop_per < vom_per): check_position = 2
-        
-    if(order_position == 9):
-#-------------------------------------------------------------------------------
-        max_lever, min_lever, cal_lever = 5, 10, 99
-        upp_lever, low_lever, mid_lever = 99, 99, 99
-        sta, lst = 0, int(len(t_list) * 0.5)
-        max_diff = c_list[sta] * 0.5 / max_lever
-        min_diff = c_list[sta] * 0.5 / min_lever
-        cal_max, cal_min = max(h_list[sta:lst]), min(l_list[sta:lst])
-        xnum = h_list[sta:lst].index(cal_max) + sta
-        nnum = l_list[sta:lst].index(cal_min) + sta
-        cal_diff = cal_max - cal_min
-        if(cal_diff <= (max_diff * 1)): continue
-        cal_lever = c_list[sta] * 0.5 / cal_diff
-        cal_per = cal_diff / max_diff * 100
-        limit_diff = cal_diff
-    
-    #     max_price, min_price = c_list[0] + (max_diff * 1), c_list[0] - (max_diff * 1)
-    #     for std in range(len(t_list)-1,sta-1,-1):
-    #         std_max, std_min = max(h_list[sta:std+1]), min(l_list[sta:std+1])
-    #         std_diff = std_max - std_min
-    #         std_x_diff, std_n_diff = abs(c_list[sta] - std_max), abs(c_list[sta] - std_min)
-    #         std_min_diff, std_max_diff = min(std_n_diff, std_x_diff), max(std_n_diff, std_x_diff)
-    #         xnum = h_list[sta:std+1].index(std_max) + sta
-    #         nnum = l_list[sta:std+1].index(std_min) + sta
-    #         if(std_diff >= abs(max_price - min_price)): break
-          
-
-        
-        gap_num = int(cal_diff / float(tick_size))
-        if(gap_num > 100): gap_num = 100
-        step_range = cal_diff / gap_num
-        num, now_point = 0, 0
-        step_num = []
+        for crd in range(len(t_list)):
+            if(t_list[crd] < created_time): break
+        if(crd > 1):
+            crd_max, crd_min = max(c_list[:crd-1]), min(c_list[:crd-1])
+            if(order_side == 1) and (crd_max != order_price): max_per = (c_list[0] - order_price) / abs(crd_max - order_price) * 100
+            if(order_side == 2) and (crd_min != order_price): max_per = (order_price - c_list[0]) / abs(crd_min - order_price) * 100
+            
+    if(check_position == 9):
+        lim_num = min(xnum, nnum) + 1
         while True:
-            step_gap = cal_min + step_range * num
-            step_num.append(step_gap)
-            num = num + 1
-            if(step_num[-1] >= cal_max): break
-        range_num = [0] * (len(step_num) - 1)
-        range_vol = range_num.copy()
-        for cal in range(lst):
-            for num in range(len(range_num)):
-                if (l_list[cal] <= step_num[num + 1] and h_list[cal] >= step_num[num]):
-                    range_num[num] += 1
+            std_max, std_min = max(h_list[sta:lim_num]), min(l_list[sta:lim_num])
+            std_xnum = h_list[sta:lim_num].index(std_max) + sta
+            std_nnum = l_list[sta:lim_num].index(std_min) + sta
+            std_diff = std_max - std_min
+            if(std_xnum == std_nnum): break
+            if(std_diff <= max_diff): break
+            lim_num = min(std_xnum, std_nnum) + 1
+#-------------------------------------------------------------------------------
+        if(std_xnum == std_nnum) or (std_diff < min_diff): check_position = 5
+#-------------------------------------------------------------------------------
+        frn_num, bak_num = min(std_xnum, std_nnum), max(std_xnum, std_nnum)
+        frn_sum = sum(v_list[sta:frn_num])
+        bak_sum = sum(v_list[frn_num:bak_num])
+        if(bak_sum == 0): frn_sper = 0
+        else: frn_sper = frn_sum / bak_sum * 100
     
-                if(h_list[cal] > l_list[cal]):
-                    over_lap = max(0, min(h_list[cal], step_num[num + 1]) - max(l_list[cal], step_num[num]))
-                    cal_vol = over_lap / (h_list[cal] - l_list[cal]) * v_list[cal]
-                    range_vol[num] = range_vol[num] + cal_vol
-                else:
-                    if(step_num[num] <= h_list[cal] < step_num[num + 1]): cal_vol = v_list[cal]
-                    else: cal_vol = 0
-                    range_vol[num] = range_vol[num] + cal_vol
-                if(step_num[num] <= c_list[sta] < step_num[num + 1]): now_point = num
-    
-        max_vol = max(range_vol)
-        mx_v_num = range_vol.index(max_vol)
-        ex_max_point = (step_num[mx_v_num] + step_num[mx_v_num + 1]) * 0.5
-        max_point = float(Decimal(int(ex_max_point / float(tick_size))) * Decimal(tick_size))
-    
-        pot_list, mot_list = [], []
-        for point in range(lst - 1, sta - 1, -1):
-            if(h_list[point] >= max_point >= l_list[point]): break
-        for vol in range(point -1):
-            if(h_list[vol] != l_list[vol]):
-                mid_vol = c_list[vol] - o_list[vol]
-                pol_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-            else: pol_cal = 0
-            value = int(pol_cal)
-            pot_list.append(max(value, 0))
-            mot_list.append(min(value, 0))
+        frn_vol, bak_vol = 0, 0
+        for frn in range(sta, frn_num):
+             if(h_list[frn] != l_list[frn]):
+                 mid_vol = c_list[frn] - o_list[frn]
+                 mid_cal = (mid_vol / (h_list[frn] - l_list[frn])) * v_list[frn]
+                 frn_vol = frn_vol + mid_cal
+        for bak in range(frn_num, bak_num):
+             if(h_list[bak] != l_list[bak]):
+                 mid_vol = c_list[bak] - o_list[bak]
+                 mid_cal = (mid_vol / (h_list[bak] - l_list[bak])) * v_list[bak]
+                 bak_vol = bak_vol + mid_cal
+        if(bak_vol == 0): frn_vper = 0
+        else: frn_vper = abs(frn_vol) / abs(bak_vol) * 100
             
-        tot_sum = abs(sum(pot_list)) + abs(sum(mot_list))
-        if(sum(mot_list) == 0): upt_per = 200
-        else: upt_per = abs(sum(pot_list)) / abs(sum(mot_list)) * 100
-        if(sum(pot_list) == 0): lot_per = 200
-        else: lot_per = abs(sum(mot_list)) / abs(sum(pot_list)) * 100
-    
-        if(point == 0): pot_maxp, pot_minp = cal_max, cal_min
-        else: pot_maxp, pot_minp = max(h_list[:point]), min(l_list[:point])
-        maxp_diff, minp_diff = abs(c_list[sta] - pot_maxp), abs(c_list[sta] - pot_minp)
-        if(maxp_diff == 0): maxp_lever = 99
-        else: maxp_lever = c_list[sta] * 0.5 / maxp_diff
-        if(minp_diff == 0): minp_lever = 99
-        else: minp_lever = c_list[sta] * 0.5 / minp_diff
-    
-          
-        gap_diff = max(maxp_diff, minp_diff)
-        gap_lever = min(maxp_lever, minp_lever)
-
-#        gap_diff = abs(c_list[sta] - max_point)
-#        if(gap_diff == 0): gap_lever = 99
-#        else: gap_lever = c_list[sta] * 0.5 / gap_diff
-        
-        num_diff = abs(c_list[sta] - c_list[lst])
-        if(num_diff == 0): num_lever = 99
-        else: num_lever = c_list[sta] * 0.5 / num_diff
-    
-    #    std_diff, std_lever = max(gap_diff, num_diff) * 1.2, min(gap_lever, num_lever) * 0.8
-    #    std_diff, std_lever = gap_diff * 1.1, gap_lever * 0.9
-    #    std_diff, std_lever = gap_diff, gap_lever
-          
-    #    order_position = 7
-        if(upt_per > lot_per): order_position = 3
-        if(upt_per < lot_per): order_position = 4
-        if(gap_lever > max_lever):
-            if(order_position == 3): order_position = 1
-            if(order_position == 4): order_position = 2
-        
-          
-    #    if(std_diff < min_diff): std_diff = min_diff
-    #    if(std_diff > max_diff): std_diff = max_diff
-    #    if(std_lever > min_lever): std_lever = min_lever
-    #    if(std_lever < max_lever): std_lever = max_lever
-        std_diff = max_diff
-        std_lever = max_lever
-        limit_diff = std_diff
-        cal_lever = std_lever
-          
-        c_std_per = (c_list[sta] - cal_min) / cal_diff * 100
+        if(std_diff == 0): std_lever = 99
+        else: std_lever = c_list[sta] * 0.5 / std_diff
+        if(check_position != 5):
+            if(bak_vol > 0): check_position = 1
+            if(bak_vol < 0): check_position = 2
+        print(sym_bol, itv, 'frn_sum_vol:', round(frn_sper,2), round(frn_vper,2),frn_num, bak_num)
+        print(sym_bol, 'check_position:', check_position, int(bak_vol), int(frn_vol), round(std_lever,2))
+    if(max_per > 0): order_position = check_position
 #-------------------------------------------------------------------------------
     if(t_list[-1] > apply_time): continue
 #-------------------------------------------------------------------------------
-    print(sym_bol, itv, order_position, check_position, max_point)
-    print(round(gap_lever, 2), 'now:', round(upt_per, 2), round(lot_per, 2), 'apply:', round(vop_per, 2), round(vom_per, 2))
-    if(gap_lever < max_lever):
-        if(check_position == 1): check_position = 3
-        if(check_position == 2): check_position = 4
-    order_position = check_position
     break
 #-------------------------------------------------------------------------------
   l_next_price, s_next_price = cal_max, cal_min
@@ -520,117 +401,6 @@ def order_calc(sym_bol, apply_time, created_time, order_side, order_price, tick_
 #-------------------------------------------------------------------------------
   order_return = [order_position, limit_diff, s_value_list, v_value_list]
   return(order_return)
-################################################################################
-################################################################################
-# def order_calc(sym_bol, apply_time, order_side, order_price, tick_size):
-#   order_position = 9
-# #-------------------------------------------------------------------------------
-#   itv_list = [3, 5, 15, 30, 60, 120, 240, 360, 720]
-#   for itv in itv_list:
-# #-------------------------------------------------------------------------------
-#     now_time = int(time.time())
-#     cal_time = (now_time - (itv * 60 * 1000)) * 1000
-#     if(cal_time > apply_time): continue
-#     get_kline=session.get_kline(category="linear",symbol=sym_bol,interval=str(itv),limit=1000)['result']['list']
-#     time.sleep(1)
-#     kline = pd.DataFrame(get_kline)
-#     t_list,o_list,h_list,l_list,c_list,v_list,p_list = [],[],[],[],[],[],[]
-#     for i in range(len(kline[0])):          
-#       t_list.append(int(kline[0][i]))
-#       o_list.append(float(kline[1][i]))
-#       h_list.append(float(kline[2][i]))
-#       l_list.append(float(kline[3][i]))
-#       c_list.append(float(kline[4][i]))
-#       v_list.append(float(kline[5][i]))
-#       p_list.append(float(kline[6][i]))
-#     for sta in range(len(t_list)):
-#         if(t_list[sta] < apply_time): break
-# #-------------------------------------------------------------------------------
-#     max_lever, min_lever, cal_lever, cal_per = 5, 10, 99, 50
-#     cal_max, cal_min = max(h_list[:sta+1]), min(l_list[:sta+1])
-#     xnum = h_list[:sta+1].index(cal_max) + sta+1
-#     nnum = l_list[:sta+1].index(cal_min) + sta+1
-#     if(xnum >= len(t_list)): xnum = len(t_list) - 1
-#     if(nnum >= len(t_list)): nnum = len(t_list) - 1
-#     cal_diff = cal_max - cal_min
-# #    sta = 0
-#     max_diff = c_list[sta] * 0.5 / max_lever
-#     min_diff = c_list[sta] * 0.5 / min_lever
-#     if(cal_diff != 0): cal_lever = c_list[sta] * 0.5 / cal_diff
-#     limit_diff = cal_diff
-#     std_list, cr_list = [], []
-#     vol_list, pol_list, tol_list, col_list, fol_list = [0], [0], [0], [0], [0]
-#     i = 0
-#     check_position = 0
-#     if(sta == len(t_list)): sta = len(t_list) - 2
-#     for vol in range(sta,-1,-1):
-#         if(h_list[vol] != l_list[vol]):
-#             upp_vol = max(c_list[vol], o_list[vol]) - h_list[vol]
-#             mid_vol = c_list[vol] - o_list[vol]
-#             low_vol = min(c_list[vol], o_list[vol]) - l_list[vol]
-#             vol_cal = ((upp_vol + mid_vol + low_vol) / (h_list[vol] - l_list[vol])) * v_list[vol]
-#             vol_list.append(vol_list[i] + vol_cal)
-#             pol_cal = (mid_vol / (h_list[vol] - l_list[vol])) * v_list[vol]
-#             pol_list.append(pol_list[i] + pol_cal)
-#             tol_cal = (((h_list[vol] - o_list[vol]) - (o_list[vol] - l_list[vol])) / (h_list[vol] - l_list[vol])) * v_list[vol]
-#             tol_list.append(tol_list[i] + tol_cal)
-#             fol_list.append(fol_list[i] + v_list[vol])
-#             col_cal = ((fol_list[-1] - fol_list[0]) * len(fol_list) * 0.5)
-#             col_list.append(col_cal - sum(fol_list))
-#             cr_list.append(c_list[vol])
-#             i = i + 1
-#     if(max(cr_list) == min(cr_list)): std_per, std_per1 = 0, 50
-#     else:
-#         std_per1 = (cr_list[-1] - min(cr_list)) / (max(cr_list) - min(cr_list)) * 100
-#         std_per = (cr_list[-1] - cr_list[0]) / (max(cr_list) - min(cr_list)) * 100
-#     if(max(vol_list) == min(vol_list)): vol_per = 0
-#     else: vol_per = (vol_list[-1] - vol_list[0]) / (max(vol_list) - min(vol_list)) * 100
-#     if(max(pol_list) == min(pol_list)): pol_per = 0
-#     else: pol_per = (pol_list[-1] - pol_list[0]) / (max(pol_list) - min(pol_list)) * 100
-#     if(max(tol_list) == min(tol_list)): tol_per = 0
-#     else: tol_per = (tol_list[-1] - tol_list[0]) / (max(tol_list) - min(tol_list)) * 100
-#     if(max(col_list) == min(col_list)): col_per = 0
-#     else: col_per = (col_list[-1] - col_list[0]) / (max(col_list) - min(col_list)) * 100
-#     if(cr_list[-1] > cr_list[0]): check_position = 3
-#     if(cr_list[-1] < cr_list[0]): check_position = 4
-#     if(col_list[-1] < 0) and (check_position == 3): check_position = 1
-#     if(col_list[-1] < 0) and (check_position == 4): check_position = 2
-#     if(check_position in (1, 2, 3, 4)):
-#         c_std_per, c_vol_per, c_tol_per, c_pol_per, c_col_per = std_per, vol_per, tol_per, pol_per, col_per
-#         order_position = check_position
-#         cal_diff = std_max_diff
-#         limit_diff = cal_diff
-#         if(cal_diff > max_diff): limit_diff = max_diff
-#         cal_lever = c_list[sta] * 0.5 / limit_diff
-        
-#     if(order_position in (1, 2, 3, 4)):
-#         print(sym_bol, itv, order_position, cal_lever)
-#         print(round(c_std_per,2), round(c_vol_per,2), round(c_pol_per,2), round(c_tol_per,2), round(c_col_per,2))
-        
-#     if(order_side == 1):
-#       if(order_price == cal_max): order_per = 0
-#       else: order_per = (c_list[0] - order_price) / abs(order_price - cal_max) * 100
-#     if(order_side == 2):
-#       if(order_price == cal_min): order_per = 0
-#       else: order_per = (order_price - c_list[0]) / abs(order_price - cal_min) * 100
-        
-#     if(cal_max == cal_min): cal_per = 50
-#     else: cal_per = (c_list[0] - cal_min) / (cal_max - cal_min) * 100
-# #    if(order_side == 1) and (cal_per < 75): order_position = 2
-# #    if(order_side == 2) and (cal_per > 25): order_position = 1
-#     limit_diff = cal_diff
-#     break
-# #-------------------------------------------------------------------------------
-#   l_next_price, s_next_price = cal_max, cal_min
-#   mx_time = float(t_list[xnum] * 0.001)
-#   mx_server_time = str(datetime.utcfromtimestamp(mx_time) + timedelta(hours=9))
-#   mn_time = float(t_list[nnum] * 0.001)
-#   mn_server_time = str(datetime.utcfromtimestamp(mn_time) + timedelta(hours=9))
-#   s_value_list = [l_next_price, s_next_price, round(order_per, 2)]
-#   v_value_list = [itv, mx_server_time, mn_server_time]
-# #-------------------------------------------------------------------------------
-#   order_return = [order_position, limit_diff, s_value_list, v_value_list]
-#   return(order_return)
 ################################################################################
 ###############################################################################
 def calc_part(order_condition, sym_bol, h_price, l_price, std_diff):
@@ -694,6 +464,10 @@ def calc_part(order_condition, sym_bol, h_price, l_price, std_diff):
     return(calc_return)
 ###############################################################################
 ###############################################################################
+fail_list, latest_records = get_last_loss_symbols(session, start_time)
+print("마지막 종료 손익이 손실인 종목:", fail_list)
+###############################################################################
+###############################################################################
 while True:
 #  reset_time = int((int(time.time()) - (7 * 24 * 60 * 60)) * 1000)
   limit_time = int((int(time.time()) - (6 * 24 * 60 * 60)) * 1000)
@@ -726,6 +500,8 @@ while True:
     union_list = get_positions['symbol'].unique().tolist()
 
   try_list = union_list.copy()
+  fail_list = [x for x in fail_list if x not in try_list]
+  try_list.extend(fail_list)
 # #-------------------------------------------------------------------------------
 #   all_orders = []
 #   cursor = None
@@ -740,7 +516,7 @@ while True:
 #   if open_orders.empty: check_order_list = []
 #   else: check_order_list = open_orders['symbol'].unique().tolist()
 #   print('check_order_list:',len(check_order_list))
-  fail_list = []
+#  fail_list = []
   for sym_bol in check_order_list:
     if(sym_bol not in try_list): 
 #        try_list.append(sym_bol)
@@ -760,6 +536,8 @@ while True:
 #     if(sym_bol not in check_order_list): check_order_list.append(sym_bol)
   check_order_list = try_list.copy()
 #-------------------------------------------------------------------------------
+  print('Fail_list:', fail_list)
+#-------------------------------------------------------------------------------
   l_order_num = len(long_list)
   s_order_num = len(short_list)
   secure_usdt = max(l_order_num, s_order_num) * invest_usdt * 0.5
@@ -778,8 +556,8 @@ while True:
     df['turnover24h'] = df['turnover24h'].astype(float)
     df['lastPrice'] = df['lastPrice'].astype(float)
     df['price24hPcnt'] = df['price24hPcnt'].astype(float)
-    sort_list = df.sort_values('price24hPcnt', key=lambda x: x.abs(), ascending=False, ignore_index=True)
-#    sort_list = df.sort_values('turnover24h', key=lambda x: x.abs(), ascending=False, ignore_index=True)
+#    sort_list = df.sort_values('price24hPcnt', key=lambda x: x.abs(), ascending=False, ignore_index=True)
+    sort_list = df.sort_values('turnover24h', key=lambda x: x.abs(), ascending=False, ignore_index=True)
 #    added_list = sort_list[(sort_list['lastPrice'] < (invest_usdt * 2)) & (sort_list['turnover24h'] > 2e7)]
 #  added_list = sort_list[(sort_list['lastPrice'] > 0.01) & (sort_list['lastPrice'] < 2) & (sort_list['turnover24h'] > 3e+07)]
     added_list = sort_list[(sort_list['lastPrice'] < (invest_usdt * 2))]
@@ -799,6 +577,7 @@ while True:
     added_symbols = [x for x in added_symbols if x not in final_del_list]
     added_symbols = [x for x in added_symbols if 'USDT' in x]
     added_symbols = [x for x in added_symbols if x not in tradfi_list]
+    added_symbols = [x for x in added_symbols if x not in pass_list]
       
     time.sleep(1)
     print('added_symbols:',len(added_symbols))
@@ -830,6 +609,7 @@ while True:
     num = 0
 #    print(session.get_server_time())  
 ###############################################################################
+    pass_list = []
     for sym_bol in try_item:
       item_no = try_item.index(sym_bol)
       i_last_time = int(time.time())
@@ -901,7 +681,7 @@ while True:
       avail_usdt = my_usdt - (tot_position + total_order_im)
 #-------------------------------------------------------------------------------
 # trade 조회
-      res = session.get_executions(category="linear", symbol=sym_bol, execType="Trade", startTime=start_time, limit=10)
+      res = session.get_executions(category="linear", symbol=sym_bol, execType="Trade", limit=10)
 #      time.sleep(1)
       if res.get("retCode") != 0:
         print("execution API error:", res.get("retMsg"))
@@ -919,7 +699,7 @@ while True:
 #      time.sleep(1)
 #-------------------------------------------------------------------------------
 # closed pnl 조회
-      res_pnl = session.get_closed_pnl(category="linear", symbol=sym_bol, startTime=start_time, limit=10)
+      res_pnl = session.get_closed_pnl(category="linear", symbol=sym_bol, limit=10)
 #      time.sleep(1)
       if res_pnl.get("retCode") != 0:
         print("closed_pnl API error:", res_pnl.get("retMsg"))
@@ -946,7 +726,7 @@ while True:
       accum_num, accum_pnl = 0, 0
       order_index = -1
       filtered_pri, entry_p_list, exit_p_list = [], [], []
-      res_order = session.get_order_history(category="linear", symbol=sym_bol, startTime=start_time, limit=20)
+      res_order = session.get_order_history(category="linear", symbol=sym_bol, limit=20)
 #      time.sleep(1)
       if res_order.get("retCode") != 0:
         print("order_history API error:", res_order.get("retMsg"))
@@ -1088,7 +868,6 @@ while True:
 #             print(sym_bol, "S_margin OVER")
 #             continue
 #-------------------------------------------------------------------------------        
-# #-------------------------------------------------------------------------------
 #       if(trail_item == 1):
 #         if("Limit" in limit_order_list):
 #           session.cancel_all_orders(category="linear", symbol=sym_bol,orderFilter='Order')
@@ -1096,38 +875,11 @@ while True:
 #           session.cancel_all_orders(category="linear", symbol=sym_bol,orderFilter='StopOrder',stopOrderType='Stop')
 #         print(sym_bol, "trail_item")
 #         continue
-# #-------------------------------------------------------------------------------
-#       if(long_qty == 0) and (short_qty == 0):
-#         search_calc_result = search_calc(sym_bol)
-#         order_condition[item_no] = search_calc_result[0]
-#         limit_diff_p[item_no] = search_calc_result[1]
-#         value_s_list[item_no] = search_calc_result[2]
-#         value_v_list[item_no] = search_calc_result[3]
-#         h_price, l_price = sym_price, sym_price
-# #      h_price, l_price = value_s_list[item_no][0], value_s_list[item_no][1]
-# #      if(order_index in (0, 1, 2)):
-# #          apply_lever = min(float(l_sym_lever), float(s_sym_lever))
-# #          limit_diff_p[item_no] = sym_price * 0.5 / apply_lever
-# #          limit_diff_p[item_no] = diff_gap
-# ###############################################################################
-#       else:  
-#         current_apply_time = datetime.fromtimestamp(int(apply_time / 1000)) + timedelta(hours=9)
-#         if(created_time != 0): trade_time = datetime.fromtimestamp(int(created_time / 1000)) + timedelta(hours=9)
-#         else: trade_time = 0
-#         if(long_qty != 0) and (short_qty != 0):
-#           print(sym_bol,sym_price, 'order_condition:',order_condition[item_no],'l_unpnl:',l_unpnl,'s_unpnl:',s_unpnl)
-#         elif(long_qty == 0) and (short_qty != 0):
-#           print(sym_bol,sym_price, 'order_condition:',order_condition[item_no],'s_unpnl:',s_unpnl)
-#         elif(long_qty != 0) and (short_qty == 0):
-#           print(sym_bol,sym_price, 'order_condition:',order_condition[item_no],'l_unpnl:',l_unpnl)
-#         else:
-#           print(sym_bol,sym_price,'order_condition:',order_condition[item_no], 'PASS')
-#         print('value_s:',value_s_list[item_no])
-#         print('value_v:',value_v_list[item_no])
-#         print('accum_num:', accum_num, 'accum_pnl:', accum_pnl, 'apply_price:', apply_price, 'apply_time:', current_apply_time)
-#         print('order_index:', order_index, 'last_side:', last_side)
-#         print('last_pnl:', last_pnl, 'diff_gap:', diff_gap, 'trade_time:', trade_time)
-#         continue
+###############################################################################
+      if(long_qty != 0) and (short_qty != 0) and (apply_time > final_time):
+        print(sym_bol,sym_price,'l_unpnl:',l_unpnl,'s_unpnl:',s_unpnl)
+        time.sleep(1)
+        continue
 ###############################################################################
 #      search_calc_result = search_calc(sym_bol, accum_num, tick_size)
 #      order_condition[item_no] = search_calc_result[0]
@@ -1302,7 +1054,7 @@ while True:
 
           if(order_condition[item_no] in (1, 3)):
              if(long_qty == 0) and (short_qty != 0) and ((add_invest_usdt * 1) < avail_usdt):
-                 if(float(max_lever) >= float(l_sym_lever)) and (abs(float(s_unpnl)) > (invest_usdt * 0.1)):
+                 if(float(max_lever) >= float(l_sym_lever)) and (abs(float(s_unpnl)) > (invest_usdt * 0.5)) and (float(s_unpnl) < 0):
 #                 if(float(max_lever) >= float(l_sym_lever)) and (float(s_unpnl) < 0) and (abs(float(s_unpnl)) > (invest_usdt * 0.25)):
                    if(float(min_value) < l_ex_value) and (float(l_order_qty) != 0):
 #                     add_order = [sym_bol, "Buy", 2]
@@ -1315,7 +1067,7 @@ while True:
                      time.sleep(1)
           if(order_condition[item_no] in (2, 4)):
              if(long_qty != 0) and (short_qty == 0) and ((add_invest_usdt * 1) < avail_usdt):
-                 if(float(max_lever) >= float(s_sym_lever)) and (abs(float(l_unpnl)) > (invest_usdt * 0.1)):
+                 if(float(max_lever) >= float(s_sym_lever)) and (abs(float(l_unpnl)) > (invest_usdt * 0.5)) and (float(l_unpnl) < 0):
 #                 if(float(max_lever) >= float(s_sym_lever)) and (float(l_unpnl) < 0) and (abs(float(l_unpnl)) > (invest_usdt * 0.25)):
                    if(float(min_value) < s_ex_value) and (float(s_order_qty) != 0):
 #                     add_order = [sym_bol, "Sell", 1]
@@ -1356,34 +1108,40 @@ while True:
 # #-------------------------------------------------------------------------------
 #-------------------------------------------------------------------------------
         order_closed_condition = 0
-        if(long_qty != 0) and (short_qty == 0):
+        if(long_qty != 0):
           if(created_time != 0) and (apply_time < limit_time):
               order_closed_condition = 1
               print(sym_bol, "L_limit_time OVER")
-              check_order_list.remove(sym_bol)
+              if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
 #              session.cancel_all_orders(category="linear", symbol=sym_bol)
 #              time.sleep(1)
           if(created_time != 0) and (apply_time < final_time) and (float(l_unpnl) > (invest_usdt * 0.1)):
               order_closed_condition = 1
               print(sym_bol, "L_final_time OVER")
-              check_order_list.remove(sym_bol)
+              if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
              
-          if(order_condition[item_no] != 1):
-              if(accum_pnl < 0) and (float(l_unpnl) > (invest_usdt * 0.25)):
-                  if((abs(accum_pnl) * 1.5) < float(l_unpnl)) and (value_s_list[item_no][3] < 80):
-                      order_closed_condition = 1
-                      print(sym_bol, "L_accum_pnl * 150 % OVER")
-              if(accum_pnl >= 0) and (value_s_list[item_no][3] < 70) and (float(l_unpnl) > (invest_usdt * 0.25)):
+          if(order_condition[item_no] == 2):
+              if(accum_pnl < 0) and ((abs(accum_pnl) * 1.5) < float(l_unpnl)):
+                  order_closed_condition = 1
+                  print(sym_bol, "L_accum_pnl * 150 % OVER")
+                  if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+                  if(sym_bol not in pass_list): pass_list.append(sym_bol)
+              if(accum_pnl >= 0) and (float(l_unpnl) > (invest_usdt * 0.5)):
                   order_closed_condition = 1
                   print(sym_bol, "L_order_PF_end")
+                  if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+                  if(sym_bol not in pass_list): pass_list.append(sym_bol)
+
                   
-#          if(order_condition[item_no] in (5, 7)) and (float(l_unpnl) > (invest_usdt * 1.0)):
-#          if(order_condition[item_no] == 7) and (float(l_unpnl) > (invest_usdt * 0.1)):
+#          if(order_condition[item_no] == 2) and (float(l_unpnl) > (invest_usdt * 0.1)):
 #             order_closed_condition = 1
 #             print(sym_bol, "L_order_PF_end")
-          if(order_condition[item_no] != 1) and (float(l_unpnl) > (invest_usdt * 0.5)) and (value_s_list[item_no][3] < 70):
-             order_closed_condition = 1
-             print(sym_bol, "L_order_PF_end")
+#             if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+#             if(sym_bol not in pass_list): pass_list.append(sym_bol)
+                 
+#          if(order_condition[item_no] in (2, 4)) and (float(l_unpnl) > (invest_usdt * 0.5)):
+#             order_closed_condition = 1
+#             print(sym_bol, "L_order_PF_end")
 #          if(order_condition[item_no] == 8) and (abs(float(l_unpnl)) > (invest_usdt * 0.1)) and (float(l_unpnl) < 0):
 #             order_closed_condition = 1
 #             print(sym_bol, "L_order_ST_end")
@@ -1395,34 +1153,39 @@ while True:
               closed_order_part(add_order)
               time.sleep(1)
 #-------------------------------------------------------------------------------
-        if(short_qty != 0) and (long_qty == 0):
+        if(short_qty != 0):
           if(created_time != 0) and (apply_time < limit_time):
               order_closed_condition = 2
               print(sym_bol, "S_limit_time OVER")
-              check_order_list.remove(sym_bol)
+              if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
 #              session.cancel_all_orders(category="linear", symbol=sym_bol)
 #              time.sleep(1)
           if(created_time != 0) and (apply_time < final_time) and (float(s_unpnl) > (invest_usdt * 0.1)):
               order_closed_condition = 2
               print(sym_bol, "S_final_time OVER")
-              check_order_list.remove(sym_bol)
-            
-          if(order_condition[item_no] != 2):
-              if(accum_pnl < 0) and (float(s_unpnl) > (invest_usdt * 0.25)):
-                  if((abs(accum_pnl) * 1.5) < float(s_unpnl)) and (value_s_list[item_no][3] < 80):
-                      order_closed_condition = 2
-                      print(sym_bol, "S_accum_pnl * 200 % OVER")
-              if(accum_pnl >= 0) and (value_s_list[item_no][3] < 70) and (float(s_unpnl) > (invest_usdt * 0.25)):
+              if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+
+          if(order_condition[item_no] == 1):
+              if(accum_pnl < 0) and ((abs(accum_pnl) * 1.5) < float(s_unpnl)):
+                  order_closed_condition = 2
+                  print(sym_bol, "S_accum_pnl * 150 % OVER")
+                  if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+                  if(sym_bol not in pass_list): pass_list.append(sym_bol)
+              if(accum_pnl >= 0) and (float(s_unpnl) > (invest_usdt * 0.5)):
                   order_closed_condition = 2
                   print(sym_bol, "S_order_PF_end")
+                  if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+                  if(sym_bol not in pass_list): pass_list.append(sym_bol)
 
-#          if(order_condition[item_no] in (6, 8)) and (float(s_unpnl) > (invest_usdt * 1.0)):
-#          if(order_condition[item_no] == 7) and (float(s_unpnl) > (invest_usdt * 0.1)):
+#          if(order_condition[item_no] == 1) and (float(s_unpnl) > (invest_usdt * 0.1)):
 #             order_closed_condition = 2
 #             print(sym_bol, "S_order_PF_end")
-          if(order_condition[item_no] != 2) and (float(s_unpnl) > (invest_usdt * 0.5)) and (value_s_list[item_no][3] < 70):
-             order_closed_condition = 2
-             print(sym_bol, "S_order_PF_end")
+#             if(sym_bol in check_order_list): check_order_list.remove(sym_bol)
+#             if(sym_bol not in pass_list): pass_list.append(sym_bol)
+                 
+#          if(order_condition[item_no] in (1, 3)) and (float(s_unpnl) > (invest_usdt * 0.5)):
+#             order_closed_condition = 2
+#             print(sym_bol, "S_order_PF_end")
 #          if(order_condition[item_no] == 8) and (abs(float(s_unpnl)) > (invest_usdt * 0.1)) and (float(s_unpnl) < 0):
 #             order_closed_condition = 2
 #             print(sym_bol, "S_order_ST_end")
@@ -1433,16 +1196,6 @@ while True:
               add_order = [sym_bol, "Buy", 2]
               closed_order_part(add_order)
               time.sleep(1)
-#-------------------------------------------------------------------------------
-        if(short_qty != 0) and (long_qty != 0):
-          if((float(s_unpnl) + float(l_unpnl)) > (invest_usdt * 0.1)):
-              add_order = [sym_bol, "Sell", 1]
-              closed_order_part(add_order)
-              time.sleep(1)
-              add_order = [sym_bol, "Buy", 2]
-              closed_order_part(add_order)
-              print(sym_bol, "L_S_order_PF_closed")
-              check_order_list.remove(sym_bol)
 ###############################################################################
         current_apply_time = datetime.fromtimestamp(int(apply_time / 1000)) + timedelta(hours=9)
         if(created_time != 0): trade_time = datetime.fromtimestamp(int(created_time / 1000)) + timedelta(hours=9)
@@ -1471,4 +1224,3 @@ while True:
   print("Secure_usdt:", secure_usdt, "Avail_usdt:", round(avail_usdt,2),'invest_USDT:',round(invest_usdt,1))
   print("Avail_num:", avail_order_num, "L_num:", l_order_num, "S_num:", s_order_num, "Try_num:", len(try_item))
   print('current_time:',current_time,'reset_time:',current_reset_time,'limit_time:',current_limit_time,'Reset')
-
